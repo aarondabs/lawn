@@ -16,16 +16,19 @@ approaching). That calendar is Phase 3; this rule is intentionally omitted rathe
 than faked.
 """
 
+import logging
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from lawn_api.models.entities import CulturalPractice, Reminder, WeatherObservation
 from lawn_api.services import settings as app_settings
 from lawn_api.services.localtime import local_days_between, local_today
+
+logger = logging.getLogger(__name__)
 
 # Stable, machine-matchable tags. Kept terse and appended to the human text.
 TAG_MOW = "[rule:mow-overdue]"
@@ -33,6 +36,13 @@ TAG_PREEMERGENT = "[rule:preemergent-window]"
 
 # Grass is not growing (and does not need mowing) below this soil temperature.
 GROWING_SOIL_TEMP_F = 50.0
+
+# Mowing season, inclusive month-day bounds; overridable via app_setting. The
+# soil reading above is the surface (0 cm) value, which swings 30°F within a day,
+# so on its own it lets one mild winter morning fire a mow reminder. Outside this
+# window the mow rule is silent whatever the soil temperature says.
+MOW_SEASON_START_DEFAULT = "03-15"
+MOW_SEASON_END_DEFAULT = "11-30"
 
 
 async def _has_open_reminder_with_tag(db: AsyncSession, tag: str) -> bool:
@@ -45,6 +55,16 @@ async def _has_open_reminder_with_tag(db: AsyncSession, tag: str) -> bool:
             )
         )
     ).scalar_one()
+
+
+async def _close_open_reminders_with_tag(db: AsyncSession, tag: str, now: datetime) -> int:
+    """Complete every open reminder carrying the tag; returns how many were closed."""
+    result = await db.execute(
+        update(Reminder)
+        .where(Reminder.completed.is_(False), Reminder.description.like(f"%{tag}"))
+        .values(completed=True, completed_at=now)
+    )
+    return result.rowcount
 
 
 async def _latest_soil_temp(db: AsyncSession) -> float | None:
@@ -90,6 +110,32 @@ def _season_window(today: date, start_md: str, end_md: str) -> bool:
         return False
 
 
+def _is_month_day(value: str) -> bool:
+    try:
+        month, day = (int(p) for p in value.split("-"))
+        date(2000, month, day)  # leap year, so 02-29 is accepted
+        return True
+    except (ValueError, TypeError):
+        return False
+
+
+async def _in_mow_season(db: AsyncSession, today: date) -> bool:
+    """Whether today is inside the configured mowing season.
+
+    A malformed setting falls back to its default rather than to "out of
+    season" -- a typo must not silence mow reminders all year.
+    """
+    start = await app_settings.get_str(db, app_settings.MOW_SEASON_START_MONTH_DAY, MOW_SEASON_START_DEFAULT)
+    end = await app_settings.get_str(db, app_settings.MOW_SEASON_END_MONTH_DAY, MOW_SEASON_END_DEFAULT)
+    if not _is_month_day(start):
+        logger.warning("Ignoring malformed %s=%r", app_settings.MOW_SEASON_START_MONTH_DAY, start)
+        start = MOW_SEASON_START_DEFAULT
+    if not _is_month_day(end):
+        logger.warning("Ignoring malformed %s=%r", app_settings.MOW_SEASON_END_MONTH_DAY, end)
+        end = MOW_SEASON_END_DEFAULT
+    return _season_window(today, start, end)
+
+
 async def _create(db: AsyncSession, reminder_type: str, description: str, due: date) -> Reminder:
     reminder = Reminder(reminder_type=reminder_type, description=description, due_date=due)
     db.add(reminder)
@@ -97,19 +143,29 @@ async def _create(db: AsyncSession, reminder_type: str, description: str, due: d
 
 
 async def evaluate_reminder_rules(db: AsyncSession, now: datetime | None = None) -> list[Reminder]:
-    """Create reminders for any rule whose condition holds and isn't already open."""
+    """Create reminders for any rule whose condition holds and isn't already open.
+
+    Also retires an open mow-overdue reminder once the mowing season has ended,
+    so one raised late in the season does not keep notifying all winter.
+    """
     now = now or datetime.now(tz=ZoneInfo("UTC"))
     today = local_today(now)
     created: list[Reminder] = []
+    closed = 0
 
     # --- Mow overdue -------------------------------------------------------
-    # Only while the grass is growing -- a dormant lawn does not need mowing.
+    # Only in the mowing season and while the grass is growing -- a dormant
+    # lawn does not need mowing.
     soil_temp = await _latest_soil_temp(db)
     growing = soil_temp is not None and soil_temp > GROWING_SOIL_TEMP_F
     days_since_mow = await _days_since_mow(db, now)
     mow_threshold = await app_settings.get_int(db, app_settings.DAYS_SINCE_MOW_THRESHOLD, 10)
 
-    if growing and days_since_mow is not None and days_since_mow > mow_threshold:
+    if not await _in_mow_season(db, today):
+        closed = await _close_open_reminders_with_tag(db, TAG_MOW, now)
+        if closed:
+            logger.info("Mowing season is over: closed %d open mow-overdue reminder(s)", closed)
+    elif growing and days_since_mow is not None and days_since_mow > mow_threshold:
         if not await _has_open_reminder_with_tag(db, TAG_MOW):
             created.append(
                 await _create(
@@ -140,7 +196,7 @@ async def evaluate_reminder_rules(db: AsyncSession, now: datetime | None = None)
                     )
                 )
 
-    if created:
+    if created or closed:
         await db.commit()
         for reminder in created:
             await db.refresh(reminder)

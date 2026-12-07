@@ -20,6 +20,11 @@ NITROGEN_SEASON = "nitrogen_lb_per_1000_per_season"
 PREEMERGENT_BLOCKING_DAYS_DEFAULT = "preemergent_blocking_days_default"
 DAYS_SINCE_MOW_THRESHOLD = "days_since_mow_threshold"
 SOIL_TEMP_PREEMERGENT_F = "soil_temp_preemergent_f"
+# Inclusive month-day window in which the mow-overdue reminder may fire. No
+# seeded rows -- the defaults in reminder_rules apply until the operator inserts
+# them (see OPERATIONS.md).
+MOW_SEASON_START_MONTH_DAY = "mow_season_start_month_day"
+MOW_SEASON_END_MONTH_DAY = "mow_season_end_month_day"
 # The month/day the annual-cumulative counters reset. Grub and N programs are
 # seasonal, so "once per year" means "once per season", not once per Jan 1 --
 # an operator applying a week earlier next year must not trip last year's cap.

@@ -115,7 +115,8 @@ The API runs an in-process APScheduler (`main.py` lifespan):
   irrigation source** — webhooks are deferred (they need a public endpoint; see
   the completion report).
 - **Reminder check** — daily 08:00 Central. First runs the reminder *rules*
-  (`services/reminder_rules`), then notifies via ntfy about anything due.
+  (`services/reminder_rules`), then notifies via ntfy about anything due. An open
+  reminder re-notifies every day until it is completed.
 - **Assistant briefing** — daily at `briefing_hour_local` (default 06:00 Central).
   Generates the irrigation-first briefing, pushes it to the briefings ntfy topic, and
   persists it as a `kind='briefing'` conversation. Frequency is checked on every run
@@ -132,6 +133,27 @@ Manual triggers (all `POST`, no body):
 | `/api/v1/admin/poll-rachio?lookback_hours=N` | Poll Rachio now (default 168h) |
 | `/api/v1/admin/evaluate-reminders` | Run the reminder rules now |
 | `/api/v1/admin/run-briefing` | Fire the assistant briefing now (bypasses frequency; real API call + push) |
+
+**Mowing season** (app_setting rows; defaults apply when the row is absent):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `mow_season_start_month_day` | `03-15` | First day the mow-overdue reminder may fire. |
+| `mow_season_end_month_day` | `11-30` | Last day it may fire. |
+
+The mow-overdue rule needs both the season window and a soil reading above 50°F. The
+window exists because the soil reading is the *surface* (0 cm) value, which swings 30°F
+within a day — on its own it let a mild December morning raise a reminder that then
+notified daily. Outside the window the rule creates nothing and **completes any
+mow-overdue reminder still open**, so a late-season one stops on its own. Both are read
+on every run — no restart. A malformed value is ignored (logged) in favor of the default.
+To change one:
+
+```sh
+docker exec lawn-db psql -U lawn -d lawn -c \
+  "INSERT INTO app_setting (key, value, description) VALUES ('mow_season_end_month_day', '\"12-15\"'::jsonb, 'Last day the mow-overdue reminder may fire (MM-DD)')
+   ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value"
+```
 
 **GDD backfill** (one-time, from a Python shell in the `lawn-api` container):
 

@@ -353,6 +353,10 @@ retuned without a code change. Seeded keys:
 | `soil_temp_preemergent_f` | `55` | spring pre-emergent reminder |
 | `preemergent_blocking_days_default` | `90` | pre-emergent guardrail fallback window |
 
+Unseeded keys fall back to a code default until a row is inserted:
+`briefing_frequency`, `briefing_hour_local`, `mow_season_start_month_day` (`"03-15"`),
+`mow_season_end_month_day` (`"11-30"`). See `OPERATIONS.md`.
+
 **Season boundary, not calendar year.** The annual-maximum guardrail resets its
 per-product cumulative at `season_start_month_day`, not Jan 1. This is
 deliberate: a "once per year" product (GrubEx) applied a week earlier than last
